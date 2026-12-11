@@ -47,7 +47,51 @@ final class InnerTextView: NSTextView {
 		cachedParagraphs = nil
 	}
     
+    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        NotificationCenter.default.addObserver(self, selector: #selector(trackAutoClosedLocations(_:)), name: NSTextStorage.didProcessEditingNotification, object: textStorage)
+    }
+    
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        NotificationCenter.default.addObserver(self, selector: #selector(trackAutoClosedLocations(_:)), name: NSTextStorage.didProcessEditingNotification, object: textStorage)
+    }
+    
     // Automatic closing
+    
+    private static let closingCharacters: Set<String> = [")", "]", "}", "\"", "'"]
+    
+    // Locations of closing characters inserted by auto-closing. Only these are
+    // typed over, so a closing character the user typed earlier is never skipped.
+    private var autoClosedLocations = IndexSet()
+    
+    @objc private func trackAutoClosedLocations(_ notification: Notification) {
+        guard let textStorage = textStorage, textStorage.editedMask.contains(.editedCharacters) else {
+            return
+        }
+        
+        let edited = textStorage.editedRange
+        let delta = textStorage.changeInLength
+        let replacedEnd = edited.upperBound - delta
+        
+        var shifted = IndexSet()
+        for location in autoClosedLocations {
+            if location < edited.location {
+                shifted.insert(location)
+            } else if location >= replacedEnd {
+                shifted.insert(location + delta)
+            }
+        }
+        autoClosedLocations = shifted
+    }
+    
+    private func textCharacter(at location: Int) -> String? {
+        let string = self.string as NSString
+        guard location >= 0, location < string.length else {
+            return nil
+        }
+        return string.substring(with: NSRange(location: location, length: 1))
+    }
     
     override func insertBacktab(_ sender: Any?) {
         // TODO: Handle this
@@ -55,6 +99,10 @@ final class InnerTextView: NSTextView {
     
     
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        if let typed = string as? String, typeOver(typed) {
+            return
+        }
+        
         switch string as? String {
            case "[":
                insertAfter(string, "]")
@@ -71,19 +119,27 @@ final class InnerTextView: NSTextView {
            }
     }
     
-    private func insertAfter(_ before: Any, _ after: String) {
+    private func typeOver(_ typed: String) -> Bool {
+        let selection = selectedRange()
         
-        // Skip the second char to avoid duplicates
-        var skipAfter = false
-        
-        if self.text.startIndex != self.text.endIndex {
-            let end = self.text.index(self.text.startIndex, offsetBy: selectedRange().upperBound, limitedBy: self.text.index(before: self.text.endIndex))
-            
-            if let end = end, String(self.text[end]) == after {
-                skipAfter = true
-            }
+        guard InnerTextView.closingCharacters.contains(typed),
+              selectedRanges.count == 1,
+              selection.length == 0,
+              autoClosedLocations.contains(selection.location),
+              textCharacter(at: selection.location) == typed else {
+            return false
         }
         
+        autoClosedLocations.remove(selection.location)
+        setSelectedRange(NSRange(location: selection.location + 1, length: 0))
+        scrollRangeToVisible(selectedRange())
+        return true
+    }
+    
+    private func insertAfter(_ before: Any, _ after: String) {
+        
+        // A quote typed right before an existing one most likely closes a string.
+        let skipAfter = (before as? String) == after && textCharacter(at: selectedRange().upperBound) == after
         
         super.insertText(before, replacementRange: self.selectedRange)
         
@@ -91,7 +147,9 @@ final class InnerTextView: NSTextView {
             return
         }
         
+        let closingLocation = selectedRange().location
         super.insertText(after, replacementRange: self.selectedRange)
+        autoClosedLocations.insert(closingLocation)
         self.moveBackward(self)
     }
     
