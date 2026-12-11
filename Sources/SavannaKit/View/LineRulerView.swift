@@ -20,16 +20,25 @@ class LineRulerView: NSRulerView {
       
         self.clientView = textView
         
+        // Views built with the macOS 14+ SDK no longer clip by default, and the
+        // ruler's fill would otherwise paint over the text view.
+        if #available(macOS 14.0, *) {
+            self.clipsToBounds = true
+        }
     }
     
     required init(coder: NSCoder) {
         super.init(coder: coder)
     }
     
-    override func drawHashMarksAndLabels(in rect: NSRect) {
+    override func drawHashMarksAndLabels(in dirtyRect: NSRect) {
         guard let textView = textView, let theme = textView.theme else {
             return
         }
+        
+        // The dirty rect can be wider than the ruler; line numbers are right-aligned
+        // to this rect, so it must span exactly the ruler's width.
+        let rect = NSRect(x: bounds.minX, y: dirtyRect.minY, width: bounds.width, height: dirtyRect.height)
         
         theme.gutterStyle.backgroundColor.setFill()
         
